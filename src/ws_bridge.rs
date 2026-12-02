@@ -4,7 +4,7 @@
 //! The bridge owns the same backend the egui window would use, so nothing about
 //! WhatsApp handling is duplicated on the UI side.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -132,6 +132,27 @@ fn authorize_handshake(req: &Request, expected_token: &str) -> std::result::Resu
     Ok(())
 }
 
+static ALLOWED_EXPORT_PATHS: LazyLock<Mutex<HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn is_allowed_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        return !rest.is_empty() && !rest.starts_with('/');
+    }
+    if let Some(rest) = lower.strip_prefix("mailto:") {
+        return !rest.is_empty();
+    }
+    false
+}
+
 fn is_allowed_local_path_with_roots(path: &Path, roots: &[PathBuf]) -> bool {
     let Ok(canon) = std::fs::canonicalize(path) else {
         return false;
@@ -143,12 +164,24 @@ fn is_allowed_local_path_with_roots(path: &Path, roots: &[PathBuf]) -> bool {
     })
 }
 
-fn is_allowed_local_path(path: &Path) -> bool {
+fn is_allowed_local_path_for_state(path: &Path, state: &SharedState) -> bool {
+    let Ok(canon) = std::fs::canonicalize(path) else {
+        return false;
+    };
     let roots = [
         crate::media::media_dir(),
         crate::export::default_export_dir(),
     ];
-    is_allowed_local_path_with_roots(path, &roots)
+    if is_allowed_local_path_with_roots(&canon, &roots) {
+        return true;
+    }
+    if ALLOWED_EXPORT_PATHS.lock().contains(&canon) {
+        return true;
+    }
+    let referenced = state.read().referenced_media_paths();
+    referenced
+        .iter()
+        .any(|p| std::fs::canonicalize(p).ok().as_ref() == Some(&canon))
 }
 
 fn hash_value<T: Hash>(value: &T) -> u64 {
@@ -851,9 +884,14 @@ fn handle_command(
         Some("open_file") => {
             notify_snap = false;
             if let Some(path) = value["path"].as_str().map(str::to_string) {
+                let state = backend.state.clone();
                 tokio::task::spawn_blocking(move || {
+                    if is_allowed_url(&path) {
+                        crate::media::open_file(Path::new(path.trim()));
+                        return;
+                    }
                     let p = Path::new(&path);
-                    if is_allowed_local_path(p) {
+                    if is_allowed_local_path_for_state(p, &state) {
                         crate::media::open_file(p);
                     } else {
                         tracing::warn!("blocked open_file outside allowed directories: {}", path);
@@ -864,9 +902,10 @@ fn handle_command(
         Some("show_in_folder") => {
             notify_snap = false;
             if let Some(path) = value["path"].as_str().map(str::to_string) {
+                let state = backend.state.clone();
                 tokio::task::spawn_blocking(move || {
                     let p = Path::new(&path);
-                    if is_allowed_local_path(p) {
+                    if is_allowed_local_path_for_state(p, &state) {
                         crate::media::show_in_folder(p);
                     } else {
                         tracing::warn!("blocked show_in_folder outside allowed directories: {}", path);
@@ -1112,11 +1151,16 @@ fn handle_command(
                         })
                         .await;
                         let reply = match res {
-                            Ok(Ok(path)) => json!({
-                                "type": "export_result",
-                                "ok": true,
-                                "path": path.to_string_lossy(),
-                            }),
+                            Ok(Ok(path)) => {
+                                if let Ok(canon) = std::fs::canonicalize(&path) {
+                                    ALLOWED_EXPORT_PATHS.lock().insert(canon);
+                                }
+                                json!({
+                                    "type": "export_result",
+                                    "ok": true,
+                                    "path": path.to_string_lossy(),
+                                })
+                            }
                             Ok(Err(err)) => json!({
                                 "type": "export_result",
                                 "ok": false,
@@ -2878,5 +2922,21 @@ mod tests {
 
         assert!(is_allowed_local_path_with_roots(&ok_file, &[allowed_root.clone()]));
         assert!(!is_allowed_local_path_with_roots(&outside, &[allowed_root]));
+    }
+
+    #[test]
+    fn allowed_url_accepts_web_links_and_rejects_local_or_dangerous_schemes() {
+        assert!(is_allowed_url("https://example.com/a?b=1&c=2"));
+        assert!(is_allowed_url("HTTPS://wa.me/420123456789"));
+        assert!(is_allowed_url("http://localhost:3000"));
+        assert!(is_allowed_url("mailto:test@example.com"));
+
+        assert!(!is_allowed_url("file:///C:/Windows/calc.exe"));
+        assert!(!is_allowed_url("javascript:alert(1)"));
+        assert!(!is_allowed_url(r"C:\Windows\notepad.exe"));
+        assert!(!is_allowed_url("https://example.com/\nevil"));
+        assert!(!is_allowed_url("https://example.com/with space"));
+        assert!(!is_allowed_url("https://"));
+        assert!(!is_allowed_url(""));
     }
 }
