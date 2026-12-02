@@ -7,6 +7,11 @@ are also published on the [Releases page](https://github.com/FoxxoOwO/walite/rel
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-02
+
+### Fixed
+- **Link Opening & Attachment/Export Paths (`open_file` / `show_in_folder`)**: Added `is_allowed_url()` in `src/ws_bridge.rs` so `http://`, `https://`, and `mailto:` links open normally again instead of failing local filesystem canonicalization (`file://`, `javascript:`, and arbitrary paths remain blocked); extended `is_allowed_local_path_for_state()` to also permit files exported to custom directories (`ALLOWED_EXPORT_PATHS`) and sent attachments referenced in message history (`referenced_media_paths`); used macOS `open` instead of `xdg-open` in `src/media.rs`.
+
 ## [1.0.8] - 2026-11-27
 
 ### Security
