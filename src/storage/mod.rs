@@ -279,6 +279,7 @@ impl Store {
 
         let mut state = AppState::new();
         let mut pruned_status = false;
+        let mut pruned_unknown = false;
         for (lid_str, pn_str) in persisted.lid_to_pn {
             if let (Ok(lid_jid), Ok(pn_jid)) =
                 (lid_str.parse::<Jid>(), pn_str.parse::<Jid>())
@@ -366,9 +367,19 @@ impl Store {
                     pruned_status = true;
                     continue;
                 }
-                // Migrate any stray standalone emoji reaction messages into proper message reactions
+                // Prune legacy `[Unknown]` ghost bubbles emitted for non-displayable
+                // album/HD companion stanzas, and migrate any stray standalone emoji
+                // reaction messages into proper message reactions.
                 let mut reactions_to_attach = Vec::new();
                 msgs.retain(|m| {
+                    if m.text == "[Unknown]"
+                        && m.media_type.is_none()
+                        && m.poll.is_none()
+                        && m.contacts.is_empty()
+                    {
+                        pruned_unknown = true;
+                        return false;
+                    }
                     if crate::state::is_reaction_only(&m.text) && m.media_type.is_none() {
                         reactions_to_attach.push((m.sender_jid.clone(), m.text.clone()));
                         false
@@ -421,8 +432,29 @@ impl Store {
             .collect();
         state.clean_stray_reactions();
         state.consolidate_canonical_chats();
-        if pruned_status {
+        if pruned_status || pruned_unknown {
             state.dirty = true;
+        }
+        if pruned_unknown {
+            let messages = &state.messages;
+            for (jid, chat) in &mut state.chats {
+                if chat
+                    .last_message
+                    .as_ref()
+                    .is_some_and(|lm| lm.text == "[Unknown]")
+                {
+                    chat.last_message = messages
+                        .get(jid)
+                        .and_then(|list| list.last())
+                        .map(|m| crate::state::MessagePreview {
+                            text: m.text.clone(),
+                            timestamp: m.timestamp,
+                            from_me: m.from_me,
+                            status: m.status,
+                            media_type: m.media_type,
+                        });
+                }
+            }
         }
 
         if legacy_inline {
@@ -812,5 +844,35 @@ mod tests {
         assert!(!loaded.messages.contains_key(&status_jid));
         assert!(loaded.chats.contains_key(&dm_jid));
         assert_eq!(loaded.messages.get(&dm_jid).map(|v| v.len()), Some(1));
+    }
+
+    #[tokio::test]
+    async fn unknown_placeholder_messages_are_pruned_on_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        let dm_jid: Jid = "420111222333@s.whatsapp.net".parse().unwrap();
+
+        let state = shared(AppState::new());
+        {
+            let mut s = state.write();
+            s.get_or_create_chat(dm_jid.clone(), "Alice".into(), false);
+            s.add_message(message(&dm_jid, "real1", "Ahoj"));
+            s.add_message(message(&dm_jid, "ghost1", "[Unknown]"));
+        }
+        store.persist(&state, true).await.unwrap();
+
+        let loaded = Store::new(temp.path()).load().await.unwrap();
+        let msgs = loaded.messages.get(&dm_jid).unwrap();
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id, "real1");
+        assert_eq!(
+            loaded
+                .chats
+                .get(&dm_jid)
+                .and_then(|c| c.last_message.as_ref())
+                .map(|lm| lm.text.as_str()),
+            Some("Ahoj")
+        );
+        assert!(loaded.dirty);
     }
 }

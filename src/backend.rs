@@ -1057,7 +1057,9 @@ async fn handle_incoming_message(
             .and_then(|k| k.id.as_deref())
             .unwrap_or_default()
             .to_string();
-        let new_text = extract_message_text(edited_content).to_string();
+        let new_text = extract_message_text(edited_content)
+            .unwrap_or_default()
+            .to_string();
         if target_id.is_empty() || new_text.is_empty() {
             debug!("Ignoring malformed edit for chat {}", chat_jid);
             return;
@@ -1147,13 +1149,27 @@ async fn handle_incoming_message(
         return;
     }
 
-    // Extract text content
-    let text = extract_message_text(&message).to_string();
-    
+    // Extract renderable payload up front so album parents, HD media-association
+    // sidecars, and unknown protocol/control wrappers never turn into `[Unknown]` bubbles.
+    let text_opt = extract_message_text(&message);
+    let media = extract_media_info(&message);
+    let contact_cards = extract_contact_cards(&message);
+    let poll = extract_poll_creation(&message, &sender_jid);
+
+    if text_opt.is_none() && media.is_none() && contact_cards.is_empty() && poll.is_none() {
+        debug!(
+            "Ignoring non-displayable/control message {} in {}",
+            info.id, chat_jid
+        );
+        return;
+    }
+
+    let text = text_opt.unwrap_or_default().to_string();
+
     // Get message ID
     let msg_id = info.id.to_string();
     let timestamp = info.timestamp;
-    
+
     // Create message
     let mut msg = Message::new_text(
         msg_id.clone(),
@@ -1179,11 +1195,10 @@ async fn handle_incoming_message(
         }
     }
 
-    if let Some(media) = extract_media_info(&message) {
+    if let Some(media) = media {
         apply_extracted_media(&mut msg, &msg_id, media);
     }
 
-    let contact_cards = extract_contact_cards(&message);
     if !contact_cards.is_empty() {
         msg.contacts = contact_cards;
     }
@@ -1196,8 +1211,8 @@ async fn handle_incoming_message(
         msg.media_jpeg_thumbnail = None;
         msg.media_path = None;
     }
-    
-    if let Some(poll) = extract_poll_creation(&message, &sender_jid) {
+
+    if let Some(poll) = poll {
         msg.poll = Some(poll);
     }
 
@@ -1446,7 +1461,11 @@ fn extract_media_info(message: &wa::Message) -> Option<ExtractedMedia> {
             gif_playback: false,
         });
     }
-    if let Some(vid) = base.video_message.as_option() {
+    if let Some(vid) = base
+        .video_message
+        .as_option()
+        .or_else(|| base.ptv_message.as_option())
+    {
         return Some(ExtractedMedia {
             media_type: crate::state::MediaType::Video,
             direct_path: vid.direct_path.clone(),
@@ -1507,103 +1526,97 @@ fn extract_media_info(message: &wa::Message) -> Option<ExtractedMedia> {
     None
 }
 
-fn extract_message_text(message: &wa::Message) -> &str {
+fn extract_message_text(message: &wa::Message) -> Option<&str> {
     let message = message.get_base_message();
     // Check for plain text message (conversation field)
-    if let Some(text) = message.conversation.as_deref() {
-        return text;
+    if let Some(text) = message.conversation.as_deref().filter(|t| !t.is_empty()) {
+        return Some(text);
     }
     // Check extended text message
     if let Some(ext) = message.extended_text_message.as_option() {
-        if let Some(text) = ext.text.as_deref() {
-            return text;
+        if let Some(text) = ext.text.as_deref().filter(|t| !t.is_empty()) {
+            return Some(text);
         }
     }
     // Check for image with caption
     if let Some(img) = message.image_message.as_option() {
-        if let Some(caption) = img.caption.as_deref() {
-            return caption;
+        if let Some(caption) = img.caption.as_deref().filter(|c| !c.is_empty()) {
+            return Some(caption);
         }
-        return "📷 Image";
+        return Some("📷 Image");
     }
-    // Check for video with caption
-    if let Some(vid) = message.video_message.as_option() {
-        if let Some(caption) = vid.caption.as_deref() {
-            return caption;
+    // Check for video or video note (ptv) with caption
+    if let Some(vid) = message
+        .video_message
+        .as_option()
+        .or_else(|| message.ptv_message.as_option())
+    {
+        if let Some(caption) = vid.caption.as_deref().filter(|c| !c.is_empty()) {
+            return Some(caption);
         }
-        return "📹 Video";
+        return Some("📹 Video");
     }
     // Check for document with caption
     if let Some(doc) = message.document_message.as_option() {
-        if let Some(caption) = doc.caption.as_deref() {
-            return caption;
+        if let Some(caption) = doc.caption.as_deref().filter(|c| !c.is_empty()) {
+            return Some(caption);
         }
-        if let Some(fname) = doc.file_name.as_deref() {
-            return fname;
+        if let Some(fname) = doc.file_name.as_deref().filter(|n| !n.is_empty()) {
+            return Some(fname);
         }
-        return "📄 Document";
+        return Some("📄 Document");
     }
     // Check for sticker
     if message.sticker_message.is_set() {
-        return "🎨 Sticker";
+        return Some("🎨 Sticker");
     }
     // Check for audio / voice note
     if let Some(audio) = message.audio_message.as_option() {
         if audio.ptt.unwrap_or(false) {
-            return "🎤 Voice Message";
+            return Some("🎤 Voice Message");
         }
-        return "🎵 Audio";
+        return Some("🎵 Audio");
     }
     // Check for contact or contact list
     if let Some(contact) = message.contact_message.as_option() {
-        if let Some(display_name) = contact.display_name.as_deref() {
-            return display_name;
+        if let Some(display_name) = contact.display_name.as_deref().filter(|n| !n.is_empty()) {
+            return Some(display_name);
         }
-        return "👤 Kontakt";
+        return Some("👤 Kontakt");
     }
     if let Some(arr) = message.contacts_array_message.as_option() {
-        if let Some(display_name) = arr.display_name.as_deref() {
-            return display_name;
+        if let Some(display_name) = arr.display_name.as_deref().filter(|n| !n.is_empty()) {
+            return Some(display_name);
         }
-        return "👥 Kontakty";
+        return Some("👥 Kontakty");
     }
     // Check for location
     if message.location_message.is_set() {
-        return "[Location]";
+        return Some("[Location]");
     }
     // Check for live location
     if message.live_location_message.is_set() {
-        return "[Live Location]";
-    }
-    // Check for reaction
-    if message.reaction_message.is_set() {
-        return "";
+        return Some("[Live Location]");
     }
     // Check for poll - the question doubles as the bubble text, the options
-    // are drawn from the structured payload. The three payload fields are
-    // alternatives, not a list: the loop that used to sit here returned on its
-    // first iteration, so it read as iteration without ever iterating.
+    // are drawn from the structured payload.
     let poll = message
         .poll_creation_message_v3
         .as_option()
         .or_else(|| message.poll_creation_message_v2.as_option())
         .or_else(|| message.poll_creation_message.as_option());
     if let Some(poll) = poll {
-        return poll.name.as_deref().unwrap_or("[Poll]");
-    }
-    // Check for poll update
-    if message.poll_update_message.is_set() {
-        return "[Poll Update]";
+        return Some(poll.name.as_deref().filter(|n| !n.is_empty()).unwrap_or("[Poll]"));
     }
     // Check for protocol message (delete, edit, etc)
     if let Some(pm) = message.protocol_message.as_option() {
         if let Some(edited) = pm.edited_message.as_option() {
             return extract_message_text(edited);
         }
-        return "";
+        return None;
     }
-    
-    "[Unknown]"
+
+    None
 }
 
 fn extract_reply_to(message: &wa::Message) -> Option<String> {
@@ -1904,8 +1917,20 @@ async fn handle_event(
                                         continue;
                                     }
                                 }
+                                if base_m.poll_update_message.is_set()
+                                    || base_m.pin_in_chat_message.is_set()
+                                {
+                                    continue;
+                                }
                             }
-                            if let Some(msg_text) = wa_message.as_ref().map(|m| extract_message_text(m)) {
+                            if let Some(wa_m) = wa_message {
+                                let text_opt = extract_message_text(wa_m);
+                                let media = extract_media_info(wa_m);
+                                let cards = extract_contact_cards(wa_m);
+                                if text_opt.is_none() && media.is_none() && cards.is_empty() {
+                                    continue;
+                                }
+                                let msg_text = text_opt.unwrap_or_default();
                                 let msg_id = inner_msg
                                     .key.as_option()
                                     .and_then(|k| k.id.as_deref())
@@ -1953,13 +1978,11 @@ async fn handle_event(
                                         .and_then(|pm| pm.ephemeral_expiration),
                                 );
 
-                                if let Some(media) = wa_message.and_then(|m| extract_media_info(m)) {
+                                if let Some(media) = media {
                                     apply_extracted_media(&mut message, &msg_id, media);
                                 }
-                                if let Some(cards) = wa_message.map(extract_contact_cards) {
-                                    if !cards.is_empty() {
-                                        message.contacts = cards;
-                                    }
+                                if !cards.is_empty() {
+                                    message.contacts = cards;
                                 }
                                 
                                 batch_messages.push(message);
@@ -4455,5 +4478,51 @@ mod tests {
         assert!(message_mentions_me(&mention("420123456789:12@s.whatsapp.net"), &state));
         assert!(message_mentions_me(&mention("999888777@lid"), &state));
         assert!(!message_mentions_me(&mention("420999000111@s.whatsapp.net"), &state));
+    }
+
+    #[test]
+    fn extract_message_text_ignores_empty_and_control_stanzas_but_keeps_images_and_ptv() {
+        let empty = wa::Message::default();
+        assert_eq!(extract_message_text(&empty), None);
+        assert!(extract_media_info(&empty).is_none());
+
+        let ctx_only = wa::Message {
+            message_context_info: whatsapp_rust::waproto::buffa::MessageField::some(
+                wa::MessageContextInfo::default(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(extract_message_text(&ctx_only), None);
+        assert!(extract_media_info(&ctx_only).is_none());
+
+        let plain = wa::Message {
+            conversation: Some("Ahoj".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(extract_message_text(&plain), Some("Ahoj"));
+
+        let img = wa::Message {
+            image_message: whatsapp_rust::waproto::buffa::MessageField::some(
+                wa::message::ImageMessage::default(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(extract_message_text(&img), Some("📷 Image"));
+        assert_eq!(
+            extract_media_info(&img).map(|m| m.media_type),
+            Some(crate::state::MediaType::Image)
+        );
+
+        let ptv = wa::Message {
+            ptv_message: whatsapp_rust::waproto::buffa::MessageField::some(
+                wa::message::VideoMessage::default(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(extract_message_text(&ptv), Some("📹 Video"));
+        assert_eq!(
+            extract_media_info(&ptv).map(|m| m.media_type),
+            Some(crate::state::MediaType::Video)
+        );
     }
 }
