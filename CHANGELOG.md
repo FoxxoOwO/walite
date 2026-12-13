@@ -7,6 +7,11 @@ are also published on the [Releases page](https://github.com/FoxxoOwO/walite/rel
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-13
+
+### Fixed
+- **Ghost `[Unknown]` Bubbles Around Images & Media**: Changed `extract_message_text()` in `src/backend.rs` to return `Option<&str>` instead of `"[Unknown]"` so non-displayable/control stanzas (album containers, HD/companion media-association frames, empty context-only payloads, `poll_update_message`, `pin_in_chat_message`) are skipped in both live message handling and history sync without creating bubbles, unread counts, notifications, or read receipts; added `ptv_message` (round video note) support in `extract_media_info()` and `extract_message_text()`; pruned already-persisted `[Unknown]` ghost messages on startup in `Store::load()` (`src/storage/mod.rs`) and refreshed affected chat `last_message` previews.
+
 ## [1.0.9] - 2026-12-02
 
 ### Fixed
