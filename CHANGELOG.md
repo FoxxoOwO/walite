@@ -7,6 +7,11 @@ are also published on the [Releases page](https://github.com/FoxxoOwO/walite/rel
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-12-31
+
+### Fixed
+- **Duplicate Captions Under Images & Media**: Added `_bubbleBodyText()` and `_documentCardLabel()` in `gui/lib/widgets/conversation_view.dart` so captioned images, videos, and documents render a single caption instead of rendering both `msg.text` and `msg.caption` (and stop repeating document filenames already shown in the document card); deduplicated `compute_chat_gallery_json()` link extraction in `src/ws_bridge.rs` when `media_caption` matches `m.text`.
+
 ## [1.0.10] - 2026-12-13
 
 ### Fixed
