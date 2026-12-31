@@ -1905,7 +1905,11 @@ fn compute_chat_gallery_json(s: &crate::state::AppState, chat_jid: &Jid) -> Valu
                 }));
             }
         }
-        if let Some(cap) = m.media_caption.as_deref().filter(|c| !c.is_empty()) {
+        if let Some(cap) = m
+            .media_caption
+            .as_deref()
+            .filter(|c| !c.is_empty() && *c != m.text)
+        {
             for url in crate::ui::chat_info::extract_links(cap) {
                 links.push(json!({
                     "id": m.id,

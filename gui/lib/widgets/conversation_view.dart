@@ -902,6 +902,7 @@ class ConversationViewState extends State<ConversationView> {
     final quoted = msg.replyTo == null ? null : s.message(msg.replyTo);
     final key = _msgKeys.putIfAbsent(msg.id, () => GlobalKey());
 
+    final bodyText = _bubbleBodyText(msg, tr);
     final emojiCount = msg.media == null &&
             msg.poll == null &&
             msg.replyTo == null
@@ -993,13 +994,9 @@ class ConversationViewState extends State<ConversationView> {
                     if (msg.media != null) _mediaContent(chatJid, msg, p, tr),
                     if (msg.contactCards.isNotEmpty)
                       _contactCardsView(msg.contactCards, p, tr),
-                    if (msg.text.isNotEmpty &&
-                        !_isRedundantMediaLabel(msg) &&
-                        !(msg.contactCards.isNotEmpty &&
-                            (msg.text.startsWith('👤') ||
-                                msg.text == msg.contactCards.first.name)))
+                    if (bodyText != null)
                       _messageText(
-                        msg.text,
+                        bodyText,
                         fontSize: switch (emojiCount) {
                           1 => 42,
                           2 => 30,
@@ -1008,11 +1005,6 @@ class ConversationViewState extends State<ConversationView> {
                         },
                       ),
                     if (msg.poll != null) _pollCard(chatJid, msg, p, tr),
-                    if (msg.caption != null && msg.caption!.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: _messageText(msg.caption!, fontSize: fontSize),
-                      ),
                     const SizedBox(height: 2),
                     Align(
                       alignment: Alignment.bottomRight,
@@ -1430,13 +1422,7 @@ class ConversationViewState extends State<ConversationView> {
         return _voiceAudioPlayer(chatJid, msg, hasFile, p, tr);
 
       case 'document':
-        final name = hasFile
-            ? file.path.split(Platform.pathSeparator).last
-            : (msg.caption?.isNotEmpty == true
-                ? msg.caption!
-                : (msg.text.isNotEmpty
-                    ? msg.text
-                    : tr.t('Dokument', 'Document')));
+        final name = _documentCardLabel(msg, tr);
         return InkWell(
           onTap: () {
             if (hasFile) {
@@ -2928,6 +2914,46 @@ class ConversationViewState extends State<ConversationView> {
     if (millis == 0) return '';
     final t = DateTime.fromMillisecondsSinceEpoch(millis);
     return '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _documentCardLabel(Msg msg, Tr tr) {
+    if (msg.downloaded && msg.mediaPath != null) {
+      return msg.mediaPath!.split(Platform.pathSeparator).last;
+    }
+    if (msg.caption?.isNotEmpty == true) return msg.caption!;
+    if (msg.text.isNotEmpty) return msg.text;
+    return tr.t('Dokument', 'Document');
+  }
+
+  /// Resolves the single body/caption string to show under any media/contact
+  /// content so captioned media doesn't render `msg.text` and `msg.caption` twice.
+  String? _bubbleBodyText(Msg msg, Tr tr) {
+    final textTrimmed = msg.text.trim();
+    final captionTrimmed = msg.caption?.trim() ?? '';
+    final textIsRedundant = textTrimmed.isEmpty ||
+        _isRedundantMediaLabel(msg) ||
+        (msg.contactCards.isNotEmpty &&
+            (textTrimmed.startsWith('👤') ||
+                textTrimmed == msg.contactCards.first.name));
+
+    if (msg.media == 'document') {
+      final docLabel = _documentCardLabel(msg, tr).trim();
+      if (!textIsRedundant && textTrimmed != docLabel) {
+        return msg.text;
+      }
+      if (captionTrimmed.isNotEmpty && captionTrimmed != docLabel) {
+        return msg.caption!;
+      }
+      return null;
+    }
+
+    if (!textIsRedundant) {
+      return msg.text;
+    }
+    if (captionTrimmed.isNotEmpty) {
+      return msg.caption!;
+    }
+    return null;
   }
 
   bool _isRedundantMediaLabel(Msg msg) {

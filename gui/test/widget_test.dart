@@ -746,6 +746,116 @@ void main() {
 
     expect(find.text('Stará zpráva'), findsOneWidget);
   });
+
+  testWidgets('media caption is rendered once even when duplicated in msg.text and msg.caption',
+      (tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final bridge = _RecordingBridge(18792);
+    addTearDown(bridge.dispose);
+
+    final snapshot = Snapshot.fromJson({
+      'type': 'snapshot',
+      'self': '420111222333@s.whatsapp.net',
+      'self_name': 'Teresa',
+      'connection': {'kind': 'connected'},
+      'selected': '420777888999@s.whatsapp.net',
+      'chats': [
+        {
+          'jid': '420777888999@s.whatsapp.net',
+          'name': 'Petr',
+          'unread': 0,
+          'group': false,
+        },
+      ],
+      'messages': [
+        {
+          'id': 'IMG_CAP',
+          'chat': '420777888999@s.whatsapp.net',
+          'sender': '420111222333@s.whatsapp.net',
+          'text': 'už tam máš i deepseek',
+          'caption': 'už tam máš i deepseek',
+          'media': 'image',
+          'downloaded': false,
+          'ts': 1700000001000,
+          'from_me': true,
+          'status': 'read',
+        },
+        {
+          'id': 'IMG_NOCAP',
+          'chat': '420777888999@s.whatsapp.net',
+          'sender': '420777888999@s.whatsapp.net',
+          'text': '📷 Image',
+          'media': 'image',
+          'downloaded': false,
+          'ts': 1700000002000,
+          'from_me': false,
+          'status': 'delivered',
+        },
+        {
+          'id': 'IMG_FALLBACK_CAP',
+          'chat': '420777888999@s.whatsapp.net',
+          'sender': '420777888999@s.whatsapp.net',
+          'text': '📷 Image',
+          'caption': 'Samostatný popisek',
+          'media': 'image',
+          'downloaded': false,
+          'ts': 1700000003000,
+          'from_me': false,
+          'status': 'delivered',
+        },
+        {
+          'id': 'DOC_NOCAP',
+          'chat': '420777888999@s.whatsapp.net',
+          'sender': '420777888999@s.whatsapp.net',
+          'text': 'nabidka.pdf',
+          'caption': 'nabidka.pdf',
+          'media': 'document',
+          'downloaded': false,
+          'ts': 1700000004000,
+          'from_me': false,
+          'status': 'delivered',
+        },
+        {
+          'id': 'DOC_CAP',
+          'chat': '420777888999@s.whatsapp.net',
+          'sender': '420777888999@s.whatsapp.net',
+          'text': 'Podepiš prosím',
+          'caption': 'smlouva.pdf',
+          'media': 'document',
+          'downloaded': false,
+          'ts': 1700000005000,
+          'from_me': false,
+          'status': 'delivered',
+        },
+      ],
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(useMaterial3: true),
+        home: HomePage(
+          bridge: bridge,
+          snapshot: snapshot,
+          linked: true,
+          palette: WaPalette.whatsappDark,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('už tam máš i deepseek', findRichText: true), findsOneWidget);
+    expect(find.text('📷 Image', findRichText: true), findsNothing);
+    expect(find.text('Samostatný popisek', findRichText: true), findsOneWidget);
+    expect(find.text('nabidka.pdf', findRichText: true), findsOneWidget);
+    expect(find.text('smlouva.pdf', findRichText: true), findsOneWidget);
+    expect(find.text('Podepiš prosím', findRichText: true), findsOneWidget);
+  });
 }
 
 class _RecordingBridge extends Bridge {
